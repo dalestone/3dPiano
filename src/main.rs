@@ -1,7 +1,19 @@
-use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
+use bevy::{
+    app::AppExit,
+    core_pipeline::tonemapping::Tonemapping,
+    prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
+};
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
-use std::{collections::HashSet, f32::consts::TAU, fs, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    env,
+    f32::consts::TAU,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const FIRST_MIDI: u8 = 21; // A0
 const LAST_MIDI: u8 = 108; // C8
@@ -21,8 +33,17 @@ const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 0.12, 0.0);
 const MAX_CAMERA_RADIUS: f32 = 32.0;
 
 fn main() {
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.035, 0.04, 0.046)))
+    let mut app = App::new();
+
+    if let Some(path) = screenshot_arg() {
+        app.insert_resource(AutoScreenshot {
+            path,
+            frames_until_capture: 30,
+            requested: false,
+        });
+    }
+
+    app.insert_resource(ClearColor(Color::srgb(0.035, 0.04, 0.046)))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "3D Piano Keyboard".to_string(),
@@ -43,6 +64,7 @@ fn main() {
                 update_midi_playback,
                 animate_pressed_keys,
                 update_midi_tab,
+                auto_screenshot,
             )
                 .chain(),
         )
@@ -69,6 +91,13 @@ struct PianoMaterials {
     white_pressed: Handle<StandardMaterial>,
     black: Handle<StandardMaterial>,
     black_pressed: Handle<StandardMaterial>,
+}
+
+#[derive(Resource)]
+struct AutoScreenshot {
+    path: PathBuf,
+    frames_until_capture: u32,
+    requested: bool,
 }
 
 struct AudioOutput {
@@ -154,6 +183,10 @@ impl Source for PianoTone {
 }
 
 fn init_audio(world: &mut World) {
+    if world.contains_resource::<AutoScreenshot>() {
+        return;
+    }
+
     match AudioOutput::new() {
         Ok(audio) => world.insert_non_send_resource(audio),
         Err(error) => warn!("Audio output unavailable: {error}"),
@@ -809,6 +842,43 @@ fn display_name(path: &Path) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("MIDI file")
         .to_string()
+}
+
+fn screenshot_arg() -> Option<PathBuf> {
+    let mut args = env::args_os();
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
+}
+
+fn auto_screenshot(
+    mut commands: Commands,
+    request: Option<ResMut<AutoScreenshot>>,
+    mut app_exit: EventWriter<AppExit>,
+) {
+    let Some(mut request) = request else {
+        return;
+    };
+
+    if request.requested {
+        if request.path.exists() {
+            app_exit.write(AppExit::Success);
+        }
+        return;
+    }
+
+    if request.frames_until_capture > 0 {
+        request.frames_until_capture -= 1;
+        return;
+    }
+
+    commands
+        .spawn(Screenshot::primary_window())
+        .observe(save_to_disk(request.path.clone()));
+    request.requested = true;
 }
 
 #[cfg(test)]
